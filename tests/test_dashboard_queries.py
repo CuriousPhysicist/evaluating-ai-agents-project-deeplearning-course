@@ -13,6 +13,7 @@ import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
+from agent_evals.dashboard.__main__ import get_mock_data
 from agent_evals.dashboard.query_service import (
     DashboardQueryService,
     ScoreTrendPoint,
@@ -250,3 +251,95 @@ class TestDashboardDataTransformer:
         assert 'rgb(255, 193, 7)' == transformer.compute_color_code(0.7)  # Amber
         assert 'rgb(255, 152, 0)' == transformer.compute_color_code(0.5)  # Orange
         assert 'rgb(244, 67, 54)' == transformer.compute_color_code(0.2)  # Red
+
+
+@pytest.fixture
+def dashboard_transformer():
+    return DashboardDataTransformer(DashboardQueryService(mock_data=get_mock_data()))
+
+
+def test_heatmap_filters_requirements_and_dates(dashboard_transformer):
+    heatmap = dashboard_transformer.transform_to_heatmap(
+        "2026-11-16T00:00:00Z", "2026-11-17T23:59:59Z", ["T1", "T3"]
+    )
+    assert heatmap["x"] == ["T1", "T3"]
+    assert heatmap["y"] == ["2026-11-16", "2026-11-17"]
+    assert heatmap["z"] == [[0.96, 0.92], [0.90, 0.85]]
+    assert len(heatmap["versions"]) == 2
+
+
+def test_heatmap_invalid_dates_fall_back_to_all_scores(dashboard_transformer):
+    heatmap = dashboard_transformer.transform_to_heatmap("invalid", "invalid")
+    assert heatmap["x"] == ["T1", "T2", "T3"]
+    assert len(heatmap["z"]) == 3
+
+
+def test_requirement_detail_filters_and_reports_trend(dashboard_transformer):
+    detail = dashboard_transformer.transform_requirement_detail(
+        "T1", "2026-11-15T00:00:00Z", "2026-11-16T23:59:59Z"
+    )
+    assert detail["x"] == ["2026-11-15", "2026-11-16"]
+    assert detail["y"] == [0.95, 0.96]
+    assert detail["avg_score"] == pytest.approx(0.955)
+    assert detail["latest_score"] == 0.96
+    assert detail["trend"] == "improving"
+
+    all_scores = dashboard_transformer.transform_requirement_detail("T1", "invalid", "invalid")
+    assert len(all_scores["y"]) == 3
+    empty = dashboard_transformer.transform_requirement_detail("missing")
+    assert empty["y"] == []
+    assert empty["trend"] == "stable"
+
+
+def test_regression_alerts_group_by_severity():
+    service = Mock(spec=DashboardQueryService)
+    alerts = [{"drop": 0.12}, {"drop": 0.07}, {"drop": 0.03}]
+    service.get_regression_alerts.return_value = alerts
+    transformer = DashboardDataTransformer(service)
+
+    result = transformer.transform_regression_alerts(threshold=0.02)
+    service.get_regression_alerts.assert_called_once_with(threshold=0.02)
+    assert result["total_regressions"] == 3
+    assert result["critical"] == alerts[:1]
+    assert result["warning"] == alerts[1:2]
+    assert result["minor"] == alerts[2:]
+    assert result["summary"] == {"critical_count": 1, "warning_count": 1, "minor_count": 1}
+
+
+def test_summary_metrics_for_empty_and_recent_data():
+    service = Mock(spec=DashboardQueryService)
+    transformer = DashboardDataTransformer(service)
+    service.get_last_n_days.return_value = []
+    assert transformer.transform_summary_metrics(days=3) == {
+        "period_days": 3, "data_points": 0, "current_score": 0,
+        "average_score": 0, "min_score": 0, "max_score": 0, "trend": "stable",
+    }
+
+    service.get_last_n_days.return_value = [
+        ScoreTrendPoint("2026-11-15T12:00:00Z", "v1", 0.8, "main", "abc"),
+        ScoreTrendPoint("2026-11-16T12:00:00Z", "v2", 0.9, "main", "def"),
+    ]
+    service.compute_average_score.return_value = 0.85
+    service.compute_trend_direction.return_value = "improving"
+    result = transformer.transform_summary_metrics(days=3)
+    assert result["data_points"] == 2
+    assert result["current_score"] == 0.9
+    assert result["average_score"] == 0.85
+    assert result["change"] == pytest.approx(0.1)
+    assert result["change_percent"] == pytest.approx(12.5)
+    assert result["trend"] == "improving"
+    assert result["latest_version"] == "v2"
+
+
+def test_empty_and_malformed_chart_data(dashboard_transformer):
+    empty = dashboard_transformer.transform_to_line_chart([])
+    assert empty["x"] == []
+    assert (empty["min_score"], empty["max_score"], empty["latest_score"]) == (0, 1, 0)
+    point = ScoreTrendPoint("not-a-date", "v1", 0.5, "main", "abcdefghi")
+    chart = dashboard_transformer.transform_to_line_chart([point], title="Scores")
+    assert chart["title"] == "Scores"
+    assert chart["x"] == ["not-a-date"]
+    assert "abcdefgh" in chart["hover_text"][0]
+    assert dashboard_transformer.normalize_scores([]) == []
+    assert dashboard_transformer.normalize_scores([0, 0]) == [0, 0]
+    assert dashboard_transformer.normalize_scores([2, 2]) == [0.5, 0.5]

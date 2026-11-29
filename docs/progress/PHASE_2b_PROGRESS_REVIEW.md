@@ -13,6 +13,16 @@ status: in-progress
 **Branch:** `feat/interactive-dashboard`  
 **Overall Status:** 2/4 sub-phases completed ✅
 
+## Test update: 29 November 2026
+
+Dashboard tests now cover configuration, layout responses, formatting,
+navigation helpers, and data transformations. The server entry-point tests
+mock the server run; they do not verify a live dashboard server or callbacks.
+The offline suite (`.\.venv\Scripts\python.exe -m pytest -m "not live"`)
+passed with 314 tests passed, 5 skipped, 2 deselected, and 82.27% overall
+statement and branch coverage. The remaining work below reflects the
+20 November planning snapshot.
+
 ## Executive Summary
 
 Phase 2b (Interactive Dashboard Implementation) is making excellent progress. We have successfully completed the backend data service and core application setup, with solid architecture ready for component development. The dashboard foundation is robust and ready for the next building blocks.
